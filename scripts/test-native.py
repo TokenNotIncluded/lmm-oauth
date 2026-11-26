@@ -25,6 +25,7 @@ def encode(value):
 
 GROUP = encode(b"fixture-group")
 MODEL = "upstream-model"
+REFERENCE_MODEL = "openai/Gpt_6.1_SOL"
 ROUTE = f"lmm:{GROUP}:{encode(MODEL.encode())}"
 SCOPES = f"catalog:read balance:read usage:read models:invoke group:{GROUP}"
 
@@ -63,7 +64,12 @@ class Upstream(BaseHTTPRequestHandler):
             return self.reply(200, {
                 "schema_version": 1,
                 "resource": resource,
-                "models": [{"id": ROUTE, "group_id": GROUP, "upstream_model": MODEL, "apis": ["openai-completions"]}],
+                "models": [
+                    {"id": ROUTE, "group_id": GROUP, "upstream_model": MODEL, "apis": ["openai-completions"],
+                     "metadata": {"context_window": 101, "gateway_max_output_tokens": 24}},
+                    {"id": f"lmm:{GROUP}:{encode(REFERENCE_MODEL.encode())}", "group_id": GROUP,
+                     "upstream_model": REFERENCE_MODEL, "apis": ["openai-completions"]},
+                ],
             })
         return self.reply(403, {})
 
@@ -99,6 +105,7 @@ class Upstream(BaseHTTPRequestHandler):
             and json.loads(body).get("model") == MODEL
         ):
             self.server.generations += 1
+            self.server.output_tokens.append(json.loads(body).get("max_tokens"))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
@@ -185,8 +192,9 @@ def gateway(args, upstream, root, accounts_dir, env):
                     time.sleep(0.05)
             else:
                 raise AssertionError("gateway did not start")
-            for model, status in [("fixture", 200), ("bad", 502)]:
-                body = json.dumps({"model": model, "messages": [{"role": "user", "content": "hello"}], "stream": True}).encode()
+            for model, status, limit in [("fixture", 200, 32), ("fixture", 200, 16), ("bad", 502, 32)]:
+                body = json.dumps({"model": model, "messages": [{"role": "user", "content": "hello"}],
+                                   "stream": True, "max_tokens": limit}).encode()
                 request = urllib.request.Request(base + "/v1/chat/completions", body, {"Content-Type": "application/json"})
                 try:
                     response = urllib.request.urlopen(request, timeout=15)
@@ -199,7 +207,8 @@ def gateway(args, upstream, root, accounts_dir, env):
                     assert b"fixture" in payload and b"[DONE]" in payload, payload
         finally:
             proc.terminate()
-    assert upstream.generations == 1
+    assert upstream.generations == 2
+    assert upstream.output_tokens == [24, 16], upstream.output_tokens
 
 
 def main():
@@ -207,6 +216,7 @@ def main():
     parser.add_argument("--plugin", required=True)
     parser.add_argument("--zcalld", required=True)
     parser.add_argument("--auth", required=True)
+    parser.add_argument("--require-models-dev", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="lmm-oauth-native-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
         root = pathlib.Path(directory)
@@ -215,8 +225,15 @@ def main():
         upstream.issuer = f"https://localhost:{upstream.server_port}"
         upstream.enabled = False
         upstream.refresh = upstream.generations = 0
+        upstream.output_tokens = []
         threading.Thread(target=upstream.serve_forever, daemon=True).start()
-        env = dict(os.environ, SSL_CERT_FILE=str(root / "ca.pem"))
+        roots = root / "ca.pem"
+        if args.require_models_dev:
+            bundle = root / "combined-ca.pem"
+            system_roots = pathlib.Path(ssl.get_default_verify_paths().cafile)
+            bundle.write_bytes(system_roots.read_bytes() + b"\n" + roots.read_bytes())
+            roots = bundle
+        env = dict(os.environ, SSL_CERT_FILE=str(roots))
         try:
             accounts_dir = root / "accounts"
             sign_in(args.auth, accounts_dir, upstream, env)
@@ -224,7 +241,16 @@ def main():
                 [args.auth, "catalog", str(accounts_dir), "fixture", upstream.issuer],
                 capture_output=True, check=True, env=env, timeout=20,
             )
-            assert json.loads(catalog.stdout)["models"][0]["id"] == ROUTE
+            first, reference = json.loads(catalog.stdout)["models"]
+            assert first["id"] == ROUTE
+            assert first["metadata"]["context_window"] == 50
+            assert first["metadata"]["max_context_window"] == 101
+            if args.require_models_dev:
+                assert reference["upstream_model"] == REFERENCE_MODEL
+                metadata = reference["metadata"]
+                assert metadata["models_dev_id"] == "openai/gpt-6.1-sol", metadata
+                assert metadata["models_dev_match"] == "normalized", metadata
+                assert metadata["context_window"] == metadata["max_context_window"] // 2, metadata
             gateway(args, upstream, root, accounts_dir, env)
             assert upstream.refresh == 1
         finally:

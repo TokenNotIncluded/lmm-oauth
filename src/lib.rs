@@ -1,6 +1,7 @@
 //! Native provider for the LMM model catalog and OAuth relay.
 mod client;
 mod login;
+mod models_dev;
 mod store;
 
 use client::{Issuer, Result as LmmResult};
@@ -168,6 +169,7 @@ impl Generation {
             .route(&self.model, self.url.path())
             .map_err(|_| FAILED)?;
         self.body["model"] = route.upstream_model.clone().into();
+        route.restrict_output_tokens(self.url.path(), &mut self.body);
         if events.is_closed() {
             return Ok(());
         }
@@ -364,7 +366,7 @@ fn create() -> Result<Provider> {
 }
 
 zplugin::export_interfaces!(
-    version = (0, 1, 0), unload = pinned;
+    version = (0, 1, 1), unload = pinned;
     GatewayPluginExport<Provider> => create,
     ProviderPluginExport<Provider> => create,
 );
@@ -390,7 +392,9 @@ pub fn cli(arguments: impl IntoIterator<Item = String>) -> LmmResult<()> {
         "login" => login::run(&issuer, &http, &account),
         "catalog" => {
             let auth = account.usable(&issuer, &http, Instant::now() + Duration::from_secs(30))?;
-            let catalog = issuer.catalog(&http, &auth)?;
+            let mut catalog = issuer.catalog(&http, &auth)?;
+            let references = models_dev::ReferenceCatalog::fetch();
+            models_dev::enrich(&mut catalog.models, references.as_ref());
             let mut stdout = std::io::stdout().lock();
             serde_json::to_writer_pretty(&mut stdout, &catalog)
                 .map_err(|_| "could not print catalog")?;

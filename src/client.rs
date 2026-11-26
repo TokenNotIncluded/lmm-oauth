@@ -5,7 +5,7 @@ use reqwest::{
     redirect,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -155,7 +155,7 @@ pub(crate) fn http_client(timeout: Duration, connect_timeout: Duration) -> Resul
         .map_err(|_| "could not initialize HTTPS client")
 }
 
-fn receive_json(response: reqwest::Result<Response>, maximum: usize) -> Result<Value> {
+pub(crate) fn receive_json(response: reqwest::Result<Response>, maximum: usize) -> Result<Value> {
     let response = response.map_err(|_| "LMM HTTPS request failed")?;
     if !response.status().is_success() {
         return Err("LMM rejected the OAuth request");
@@ -305,6 +305,38 @@ pub(crate) struct Model {
     pub(crate) group_id: String,
     pub(crate) upstream_model: String,
     apis: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) metadata: Option<Map<String, Value>>,
+}
+
+impl Model {
+    pub(crate) fn restrict_output_tokens(&self, path: &str, body: &mut Value) {
+        let Some(maximum) = self
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("gateway_max_output_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|number| *number > 0 && u32::try_from(*number).is_ok())
+        else {
+            return;
+        };
+        let Some(body) = body.as_object_mut() else {
+            return;
+        };
+        let keys: &[&str] = match path {
+            "/v1/chat/completions" => &["max_tokens", "max_completion_tokens"],
+            "/v1/responses" => &["max_output_tokens"],
+            "/v1/messages" => &["max_tokens"],
+            _ => return,
+        };
+        for key in keys {
+            if let Some(value) = body.get_mut(*key)
+                && value.as_u64().is_some_and(|current| current > maximum)
+            {
+                *value = maximum.into();
+            }
+        }
+    }
 }
 
 pub(crate) fn now() -> Result<u64> {
@@ -347,6 +379,7 @@ mod tests {
                 group_id: GROUP.into(),
                 upstream_model: "upstream".into(),
                 apis: vec!["openai-completions".into()],
+                metadata: None,
             }],
         };
         (issuer, auth, catalog)
@@ -370,6 +403,28 @@ mod tests {
             auth.verify(&Issuer::parse("https://different.invalid").unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn output_cap_is_applied_only_to_numeric_limits_for_the_selected_protocol() {
+        let (_, _, mut catalog) = fixture();
+        let model = &mut catalog.models[0];
+        model.metadata = serde_json::from_value(serde_json::json!({
+            "gateway_max_output_tokens": 500,
+        }))
+        .unwrap();
+        let mut response = serde_json::json!({"max_output_tokens":600,"max_tokens":800});
+        model.restrict_output_tokens("/v1/responses", &mut response);
+        assert_eq!(
+            response,
+            serde_json::json!({"max_output_tokens":500,"max_tokens":800})
+        );
+        let mut chat = serde_json::json!({"max_completion_tokens":400});
+        model.restrict_output_tokens("/v1/chat/completions", &mut chat);
+        assert_eq!(chat["max_completion_tokens"], 400);
+        let mut omitted = serde_json::json!({"model":"upstream"});
+        model.restrict_output_tokens("/v1/messages", &mut omitted);
+        assert_eq!(omitted, serde_json::json!({"model":"upstream"}));
     }
 
     #[test]
