@@ -30,6 +30,8 @@ SCOPES = f"catalog:read balance:read usage:read models:invoke group:{GROUP}"
 
 
 class Upstream(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *_):
         pass
 
@@ -99,12 +101,14 @@ class Upstream(BaseHTTPRequestHandler):
             self.server.generations += 1
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             event = {"id": "local", "model": MODEL, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": {"content": "fixture"}, "finish_reason": None}]}
-            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-            self.wfile.flush()
-            self.wfile.write(b"data: [DONE]\n\n")
+            for chunk in [f"data: {json.dumps(event)}\n\n".encode(), b"data: [DONE]\n\n"]:
+                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
             return
         return self.reply(403, {})
 

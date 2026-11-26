@@ -1451,7 +1451,7 @@ dependencies = [
 [[package]]
 name = "zcalld-plugin-api"
 version = "0.4.8"
-source = "git+https://github.com/LIghtJUNction/zcalld.git#b067ae16a540fcdea25e5f8422cceb285404d74e"
+source = "git+https://github.com/LIghtJUNction/zcalld.git#2821b254be2bc41d272878e7525fa203c8bcd716"
 dependencies = [
  "zplugin",
 ]
