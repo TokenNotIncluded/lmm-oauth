@@ -1,0 +1,24 @@
+[package]
+name = "lmm-oauth"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+description = "Native LMM OAuth provider for zcalld"
+repository = "https://github.com/TokenNotIncluded/lmm-oauth"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+subtle = "2.6"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
+zcalld-plugin-api = { git = "https://github.com/LIghtJUNction/zcalld.git" }
+zplugin = { git = "https://github.com/LIghtJUNction/zplugin.git", features = ["std"] }
